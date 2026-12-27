@@ -1,0 +1,101 @@
+<!DOCTYPE html><html lang="de"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="apple-mobile-web-app-capable" content="yes">
+<title>FilmSync</title>
+<style>
+body{margin:0;padding:24px;min-height:100vh;box-sizing:border-box;font-family:-apple-system,sans-serif;color:#fff;text-align:center;background:radial-gradient(circle at 10% 10%,#7c3aedaa,transparent 60%),radial-gradient(circle at 100% 60%,#2563eb99,transparent 60%),#0d0826 fixed}
+button,input,label.b,.card{display:block;box-sizing:border-box;width:100%;margin:14px 0;padding:18px;font-size:17px;color:#fff;background:#ffffff1f;border:1px solid #fff6;border-radius:24px;backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px)}
+.main{background:linear-gradient(135deg,#8b5cf6,#3b82f6);font-weight:700}
+.row{display:flex;gap:12px}video{width:100%;max-height:220px;border-radius:20px}
+.px{font:700 20px monospace;text-shadow:3px 3px #4c1d95}[type=file]{display:none}
+</style>
+<h1>FilmSync</h1><div class="px">Dinnerbone61</div>
+<div class="card"><b id="name">Kein Film ausgewählt</b><p id="st">Wähle unten einen Film</p></div>
+<video id="v" playsinline controls></video>
+<button class="main" id="go">Synchronisieren starten</button>
+<button id="pp">▶ Start / ⏸ Pause</button>
+<div class="row"><button data-s="-10">−10 s</button><button data-s="10">+10 s</button></div>
+<div class="row"><button data-s="-0.1">−0,1 s</button><button data-s="0.1">+0,1 s</button></div>
+<label class="b" id="again" hidden>Video dieses Films auswählen<input type="file" id="vf" accept="video/*,audio/*"></label>
+<input id="q" placeholder="Film suchen …"><div id="list"></div>
+<label class="b main">+ Film hochladen (MP4 und MP3 zusammen auswählen)<input type="file" id="f" multiple accept="audio/*,video/*,.zip,application/zip"></label>
+<script>
+const $=id=>document.getElementById(id),v=$('v'),say=t=>$('st').textContent=t;
+const R=8000,N=1024,H=256,B=[6,20,40,80,160,320,511];
+const C=[],S=[],W=[];for(let i=0;i<N;i++){C[i]=Math.cos(-2*Math.PI*i/N);S[i]=Math.sin(-2*Math.PI*i/N);W[i]=.5-.5*C[i]}
+function fft(re,im){for(let i=1,j=0;i<N;i++){let b=N>>1;for(;j&b;b>>=1)j^=b;j|=b;if(i<j){const x=re[i];re[i]=re[j];re[j]=x}}
+for(let l=2;l<=N;l*=2)for(let k=0;k<l/2;k++){const c=C[k*N/l],s=S[k*N/l];for(let i=k;i<N;i+=l){const m=i+l/2,r=re[m]*c-im[m]*s,q=re[m]*s+im[m]*c;re[m]=re[i]-r;im[m]=im[i]-q;re[i]+=r;im[i]+=q}}}
+// Fingerabdruck eines 8-kHz-Stücks; t0 = Startframe
+function prints(x,t0,out){const hist=[],peaks=[],re=new Float32Array(N),im=new Float32Array(N);
+for(let f=0;f*H+N<=x.length;f++){for(let i=0;i<N;i++){re[i]=x[f*H+i]*W[i];im[i]=0}fft(re,im);
+hist[f%7]=B.slice(0,6).map((a,b)=>{let m=0,bin=0;for(let k=a;k<B[b+1];k++){const p=re[k]*re[k]+im[k]*im[k];if(p>m){m=p;bin=k}}return[m,bin]});
+if(f<6)continue;const t=f-3;
+for(let b=0;b<6;b++){const[m,bin]=hist[t%7][b];if(m<1e-4||hist.some(r=>r[b][0]>m))continue;
+while(peaks.length&&t-peaks[0][0]>63)peaks.shift();
+for(let i=peaks.length-1,n=0;i>=0&&n<6;i--){const[pt,pf]=peaks[i];if(pt<t){out.push(pf*32768+bin*64+t-pt,t0+pt);n++}}
+peaks.push([t,bin])}}}
+function down(d,sr){const out=new Float32Array(Math.floor(d.length*R/sr));let a=0,n=0,p=0,o=0;for(const s of d){a+=s;n++;p+=R;if(p>=sr){p-=sr;out[o++]=a/n;a=0;n=0}}return out}
+const dec=new(window.OfflineAudioContext||webkitOfflineAudioContext)(1,1,R);
+const decode=buf=>new Promise((ok,no)=>dec.decodeAudioData(buf,ok,no));
+// MP3 in Stücke an Frame-Grenzen teilen, spart sehr viel Speicher
+async function analyse(file){const out=[];
+const u=new Uint8Array(await file.arrayBuffer());let p=0,time=0,start=0,t0=0;
+const mp3=/mp3|mpeg$/i.test(file.type+file.name)&&file.type.startsWith('audio');
+if(!mp3){const a=await decode(u.buffer);prints(a.getChannelData(0),0,out);return out}
+if(u[0]==73&&u[1]==68&&u[2]==51)p=10+(u[6]<<21|u[7]<<14|u[8]<<7|u[9]);start=p;
+const flush=async()=>{if(p<=start)return;const a=await decode(u.slice(start,p).buffer);prints(a.getChannelData(0),Math.round(t0*R/H),out);start=p;t0=time;say('Verarbeite … '+Math.round(p*100/u.length)+' %');await new Promise(r=>setTimeout(r))};
+while(p+4<u.length){const ver=u[p+1]>>3&3,br=u[p+2]>>4,sri=u[p+2]>>2&3;
+if(u[p]!=255||(u[p+1]&224)!=224||(u[p+1]>>1&3)!=1||ver==1||!br||br==15||sri==3){p++;continue}
+const v1=ver==3,sr=[44100,48000,32000][sri]/(v1?1:ver==2?2:4),kb=(v1?[0,32,40,48,56,64,80,96,112,128,160,192,224,256,320]:[0,8,16,24,32,40,48,56,64,80,96,112,128,144,160])[br];
+p+=Math.floor((v1?144:72)*kb*1000/sr)+(u[p+2]>>1&1);time+=(v1?1152:576)/sr;if(time-t0>=60)await flush()}
+p=Math.min(p,u.length);await flush();return out}
+let db,films=[],cur,index,busy=0;const mem={};
+const tx=(m,fn)=>new Promise((ok,no)=>{const t=db.transaction('f',m),r=fn(t.objectStore('f'));t.oncomplete=()=>ok(r.result);t.onerror=t.onabort=()=>no(t.error)});
+const open=indexedDB.open('filmsync',1);open.onupgradeneeded=()=>open.result.createObjectStore('f',{keyPath:'id'});open.onsuccess=()=>{db=open.result;load()};
+async function load(){films=await tx('readonly',s=>s.getAll());draw()}
+function draw(){$('list').textContent='';for(const f of films.filter(f=>f.name.toLowerCase().includes($('q').value.toLowerCase()))){
+const row=document.createElement('div');row.className='row';const a=document.createElement('button'),d=document.createElement('button');
+a.textContent='▶ '+f.name;a.onclick=()=>pick(f);d.textContent='🗑';d.style.width='70px';d.onclick=async()=>{if(confirm(f.name+' löschen?')){await tx('readwrite',s=>s.delete(f.id));load()}};row.append(a,d);$('list').append(row)}}
+$('q').oninput=draw;
+function pick(f){busy++;cur=f;index=new Map();for(let i=0;i<f.idx.length;i+=2){const h=f.idx[i];if(!index.has(h))index.set(h,[]);index.get(h).push(f.idx[i+1])}
+$('name').textContent=f.name;play(f.file||mem[f.id]);scrollTo(0,0)}
+function play(file){$('again').hidden=!!file;if(file){v.src=URL.createObjectURL(file);say('Bereit')}else{v.removeAttribute('src');v.load();say('Bitte unten das Video auswählen')}}
+$('vf').onchange=e=>{const x=e.target.files[0];if(x){mem[cur.id]=x;play(x)}};
+async function unzip(z){const rd=async(a,n)=>new DataView(await z.slice(a,a+n).arrayBuffer());
+const tail=Math.max(0,z.size-66000),e=await rd(tail,z.size-tail);let i=e.byteLength-22;while(i>=0&&e.getUint32(i,true)!=0x06054b50)i--;
+if(i<0)throw Error('Keine gültige ZIP');const count=e.getUint16(i+10,true),start=e.getUint32(i+16,true),size=e.getUint32(i+12,true);
+if(start==0xffffffff)throw Error('ZIP über 4 GB wird nicht unterstützt');
+const d=await rd(start,size),out=[];
+for(let p=0,n=0;n<count;n++){const method=d.getUint16(p+10,true),len=d.getUint32(p+20,true),nl=d.getUint16(p+28,true),at=d.getUint32(p+42,true);
+const path=new TextDecoder().decode(new Uint8Array(d.buffer,p+46,nl));p+=46+nl+d.getUint16(p+30,true)+d.getUint16(p+32,true);
+const name=path.split('/').pop(),ext=name.split('.').pop().toLowerCase();
+const type={mp4:'video/mp4',mov:'video/quicktime',m4v:'video/mp4',mp3:'audio/mpeg',wav:'audio/wav',m4a:'audio/mp4'}[ext];
+if(!type||name.startsWith('.')||path.startsWith('__MACOSX'))continue;
+const h=await rd(at,30),from=at+30+h.getUint16(26,true)+h.getUint16(28,true);let data=z.slice(from,from+len);
+if(method==8)data=await new Response(data.stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob();else if(method)throw Error('ZIP-Verfahren nicht unterstützt');
+out.push(new File([data],name,{type}))}
+return out}
+$('f').onchange=async e=>{let all=[...e.target.files];if(!all.length)return;try{say('Öffne Datei …');for(const z of all.filter(x=>/\.zip$/i.test(x.name)))all.push(...await unzip(z));all=all.filter(x=>!/\.zip$/i.test(x.name));if(!all.length)throw Error('Keine passende Datei in der ZIP');const file=all.find(x=>x.type.startsWith('video'))||all[0],sound=all.find(x=>x.type.startsWith('audio'))||file;say('Verarbeite …');scrollTo(0,0);const idx=Int32Array.from(await analyse(sound));
+const name=prompt('Name des Films',file.name)||file.name;const id=Date.now();mem[id]=file;await tx('readwrite',s=>s.put({id,name,file:file.size<3e8?file:null,idx}));await load();say('Fertig. Film unten antippen.')}catch(err){say('Fehler: '+(err&&err.message||'Datei zu groß oder nicht lesbar'))}e.target.value=''};
+function match(q){const votes=new Map();for(let i=0;i<q.length;i+=2){const l=index.get(q[i]);if(l&&l.length<300)for(const t of l){const d=t-q[i+1];votes.set(d,(votes.get(d)||0)+1)}}
+const sc=d=>(votes.get(d-1)||0)+votes.get(d)+(votes.get(d+1)||0);let best,bs=0,second=0;for(const d of votes.keys())if(sc(d)>bs){bs=sc(d);best=d}
+for(const d of votes.keys())if(Math.abs(d-best)>3)second=Math.max(second,sc(d));return{d:best,s:bs,sure:bs>=14&&bs>=second*1.8}}
+$('go').onclick=async()=>{if(!cur)return say('Erst einen Film wählen');const my=++busy;
+v.muted=true;v.play().then(()=>{v.pause();v.muted=false}).catch(()=>{});
+let stream,ctx;try{ctx=new(window.AudioContext||webkitAudioContext)();ctx.resume();
+const opt={echoCancellation:false,noiseSuppression:false,autoGainControl:false};
+stream=await navigator.mediaDevices.getUserMedia({audio:opt});
+const mic=navigator.maxTouchPoints>1&&(await navigator.mediaDevices.enumerateDevices()).find(d=>d.kind=='audioinput'&&/iphone|ipad/i.test(d.label));
+if(mic){stream.getTracks().forEach(t=>t.stop());stream=await navigator.mediaDevices.getUserMedia({audio:{...opt,deviceId:{exact:mic.deviceId}}})}
+const src=ctx.createMediaStreamSource(stream),node=ctx.createScriptProcessor(4096,1,1),parts=[];let len=0,end=0;
+node.onaudioprocess=e=>{const x=down(e.inputBuffer.getChannelData(0),ctx.sampleRate);parts.push(x);len+=x.length;end=performance.now()/1000;while(len>R*30)len-=parts.shift().length};
+src.connect(node);node.connect(ctx.destination);const t=Date.now();let last=1e9,same=0,off=null;
+while(off===null&&my==busy&&Date.now()-t<180000){await new Promise(r=>setTimeout(r,2000));say('Höre zu … '+Math.round((Date.now()-t)/1000)+' s');
+const x=new Float32Array(len);let o=0;for(const p of parts){x.set(p,o);o+=p.length}const q=[];prints(x,0,q);const m=match(q);if(!m.s)continue;
+const k=m.d*H/R+len/R-end;same=m.s>=7&&Math.abs(k-last)<.5?same+1:0;last=k;if(m.sure||same>=2)off=k}
+node.disconnect();if(my!=busy)return;
+if(off===null)return say('Nicht gefunden. Nutze Start und ±10 s.');
+stream.getTracks().forEach(t=>t.stop());v.currentTime=off+performance.now()/1000;await v.play();say('Synchron')}
+catch(e){say('Fehler: '+e.message+' (ggf. ▶ drücken)')}finally{stream&&stream.getTracks().forEach(t=>t.stop());ctx&&ctx.close()}};
+$('pp').onclick=()=>{busy++;v.paused?v.play():v.pause()};
+document.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>v.currentTime+=+b.dataset.s);
+</script></html>
